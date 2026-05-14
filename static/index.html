@@ -1,0 +1,584 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Face Recognition — Pi Dashboard</title>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Space+Mono:wght@400;700&family=DM+Sans:wght@300;400;500;700&display=swap');
+  :root {
+    --bg:#0b0e14; --surface:#111520; --card:#161c2c; --border:#1f2a40;
+    --accent:#00e5a0; --accent2:#0077ff; --danger:#ff4466; --warn:#ffa030;
+    --text:#e8edf5; --muted:#5a6a84;
+    --font-mono:'Space Mono',monospace; --font-body:'DM Sans',sans-serif;
+  }
+  *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+  body{background:var(--bg);color:var(--text);font-family:var(--font-body);min-height:100vh;overflow-x:hidden}
+  body::before{content:'';position:fixed;inset:0;background-image:linear-gradient(var(--border) 1px,transparent 1px),linear-gradient(90deg,var(--border) 1px,transparent 1px);background-size:48px 48px;opacity:.35;pointer-events:none;z-index:0}
+  main{position:relative;z-index:1}
+  header{display:flex;align-items:center;gap:16px;padding:16px 28px;border-bottom:1px solid var(--border);background:rgba(11,14,20,.9);backdrop-filter:blur(12px);position:sticky;top:0;z-index:100}
+  .logo{width:34px;height:34px;background:var(--accent);border-radius:8px;display:grid;place-items:center;flex-shrink:0}
+  .logo svg{width:18px;height:18px}
+  h1{font-family:var(--font-mono);font-size:.9rem;letter-spacing:.06em}
+  .badge{margin-left:auto;font-family:var(--font-mono);font-size:.68rem;padding:3px 10px;border-radius:20px;background:color-mix(in srgb,var(--accent) 12%,transparent);color:var(--accent);border:1px solid color-mix(in srgb,var(--accent) 30%,transparent)}
+  #conn-dot{width:8px;height:8px;border-radius:50%;background:var(--muted);animation:pulse 2s infinite}
+  #conn-dot.online{background:var(--accent)} #conn-dot.offline{background:var(--danger);animation:none}
+  @keyframes pulse{0%,100%{opacity:1}50%{opacity:.4}}
+
+  .page{display:grid;grid-template-columns:1fr 380px;gap:20px;padding:24px 28px;max-width:1400px;margin:0 auto}
+  @media(max-width:1000px){.page{grid-template-columns:1fr}}
+
+  /* Live feed */
+  .feed-wrap{position:relative;background:#000;border-radius:16px;overflow:hidden;border:1px solid var(--border);aspect-ratio:4/3}
+  .feed-wrap img{width:100%;height:100%;object-fit:contain;display:block}
+  .feed-overlay{position:absolute;top:10px;left:10px;display:flex;gap:8px;flex-wrap:wrap}
+  .feed-badge{font-family:var(--font-mono);font-size:.65rem;padding:3px 8px;border-radius:6px;background:rgba(0,0,0,.65);backdrop-filter:blur(4px);border:1px solid rgba(255,255,255,.1)}
+  .feed-badge.live{color:var(--accent);border-color:color-mix(in srgb,var(--accent) 30%,transparent)}
+  .feed-badge.faces{color:var(--warn)}
+  .feed-badge.offline{color:var(--danger)}
+  #face-count-badge{display:none}
+
+  /* Recognition overlay — bottom of the feed */
+  #recog-overlay{
+    position:absolute;bottom:0;left:0;right:0;
+    padding:10px 14px 12px;
+    background:linear-gradient(transparent,rgba(0,0,0,.82));
+    display:flex;flex-direction:column;gap:7px;
+    transition:opacity .4s;
+  }
+  #recog-overlay.hidden{opacity:0;pointer-events:none}
+  .recog-card{
+    display:flex;align-items:center;gap:10px;
+    background:rgba(255,255,255,.06);
+    border:1px solid rgba(255,255,255,.1);
+    border-radius:10px;padding:7px 12px;
+    backdrop-filter:blur(6px);
+    animation:slideUp .25s ease;
+  }
+  @keyframes slideUp{from{transform:translateY(8px);opacity:0}to{transform:translateY(0);opacity:1}}
+  .recog-avatar{
+    width:34px;height:34px;border-radius:50%;
+    background:color-mix(in srgb,var(--accent) 20%,#000);
+    display:grid;place-items:center;
+    font-size:1rem;font-weight:700;color:var(--accent);
+    border:2px solid var(--accent);flex-shrink:0;
+  }
+  .recog-avatar.unknown{background:color-mix(in srgb,var(--danger) 20%,#000);color:var(--danger);border-color:var(--danger)}
+  .recog-info{flex:1;min-width:0}
+  .recog-name{font-family:var(--font-mono);font-size:.78rem;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .recog-name.unknown{color:var(--danger)}
+  .recog-bar-wrap{margin-top:4px;height:5px;background:rgba(255,255,255,.1);border-radius:3px;overflow:hidden}
+  .recog-bar{height:100%;border-radius:3px;transition:width .5s ease}
+  .recog-pct{font-family:var(--font-mono);font-size:.72rem;color:var(--accent);flex-shrink:0;min-width:36px;text-align:right}
+  .recog-pct.unknown{color:var(--danger)}
+  #recog-stale{font-family:var(--font-mono);font-size:.6rem;color:rgba(255,255,255,.35);text-align:right;padding-right:2px}
+
+  /* Stats */
+  .stats{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:18px}
+  .stat-box{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:14px;text-align:center}
+  .stat-val{font-family:var(--font-mono);font-size:1.7rem;color:var(--accent);line-height:1}
+  .stat-lbl{font-size:.72rem;color:var(--muted);margin-top:4px}
+
+  /* Card */
+  .card{background:var(--card);border:1px solid var(--border);border-radius:16px;overflow:hidden;margin-bottom:16px}
+  .card-head{display:flex;align-items:center;gap:10px;padding:14px 18px;border-bottom:1px solid var(--border);font-family:var(--font-mono);font-size:.72rem;letter-spacing:.06em;color:var(--muted);text-transform:uppercase}
+  .card-head .dot{width:6px;height:6px;border-radius:50%;background:var(--accent);box-shadow:0 0 8px var(--accent)}
+  .card-body{padding:16px}
+
+  /* Register form */
+  .field{margin-bottom:12px}
+  label{display:block;font-size:.78rem;color:var(--muted);margin-bottom:5px}
+  input[type="text"]{width:100%;background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:9px 12px;color:var(--text);font-family:var(--font-body);font-size:.9rem;outline:none;transition:border-color .2s}
+  input[type="text"]:focus{border-color:var(--accent)}
+  .drop-zone{border:2px dashed var(--border);border-radius:10px;padding:24px 16px;text-align:center;cursor:pointer;transition:border-color .2s,background .2s;position:relative}
+  .drop-zone:hover,.drop-zone.drag-over{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 5%,transparent)}
+  .drop-zone input[type="file"]{position:absolute;inset:0;opacity:0;cursor:pointer}
+  .drop-icon{font-size:1.8rem;margin-bottom:6px}
+  .drop-text{font-size:.8rem;color:var(--muted)}
+  .preview-img{width:70px;height:70px;border-radius:50%;object-fit:cover;margin:0 auto 6px;display:block;border:2px solid var(--accent)}
+  .btn{display:inline-flex;align-items:center;gap:8px;padding:10px 18px;border-radius:10px;border:none;cursor:pointer;font-family:var(--font-body);font-size:.88rem;font-weight:600;transition:opacity .15s,transform .1s}
+  .btn:active{transform:scale(.97)}
+  .btn-primary{background:var(--accent);color:#000;width:100%;justify-content:center}
+  .btn-danger{background:color-mix(in srgb,var(--danger) 15%,transparent);color:var(--danger);border:1px solid color-mix(in srgb,var(--danger) 30%,transparent);padding:5px 10px;font-size:.76rem}
+  .btn:disabled{opacity:.45;cursor:not-allowed}
+  .msg{margin-top:10px;padding:9px 12px;border-radius:8px;font-size:.82rem;display:none}
+  .msg.success{background:color-mix(in srgb,var(--accent) 12%,transparent);color:var(--accent);border:1px solid color-mix(in srgb,var(--accent) 25%,transparent)}
+  .msg.error{background:color-mix(in srgb,var(--danger) 12%,transparent);color:var(--danger);border:1px solid color-mix(in srgb,var(--danger) 25%,transparent)}
+  .msg.show{display:block}
+
+  /* Tabs */
+  .tabs{display:flex;gap:4px;margin-bottom:14px}
+  .tab{flex:1;padding:7px 10px;border-radius:8px;border:1px solid transparent;background:transparent;color:var(--muted);font-family:var(--font-body);font-size:.78rem;cursor:pointer;text-align:center;transition:all .15s}
+  .tab.active{background:color-mix(in srgb,var(--accent) 10%,transparent);border-color:color-mix(in srgb,var(--accent) 25%,transparent);color:var(--accent)}
+  .tab-panel{display:none} .tab-panel.active{display:block}
+
+  /* People / events */
+  .person-row{display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--border)}
+  .person-row:last-child{border-bottom:none}
+  .avatar{width:32px;height:32px;border-radius:50%;background:color-mix(in srgb,var(--accent2) 20%,var(--surface));display:grid;place-items:center;font-size:.9rem;flex-shrink:0}
+  .person-name{font-weight:500;flex:1;font-size:.9rem}
+  .person-samples{font-family:var(--font-mono);font-size:.65rem;color:var(--muted)}
+  .event-item{display:flex;gap:10px;align-items:flex-start;padding:8px 0;border-bottom:1px solid var(--border)}
+  .event-item:last-child{border-bottom:none}
+  .event-icon{font-size:1rem;flex-shrink:0;margin-top:1px}
+  .event-body{flex:1;min-width:0}
+  .event-type{font-family:var(--font-mono);font-size:.65rem;color:var(--muted);text-transform:uppercase}
+  .event-detail{font-size:.82rem;margin-top:2px}
+  .event-time{font-family:var(--font-mono);font-size:.64rem;color:var(--muted);margin-top:2px}
+  .unknown-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(90px,1fr));gap:8px}
+  .unknown-thumb{position:relative;border-radius:8px;overflow:hidden;aspect-ratio:1;background:var(--surface);border:1px solid var(--border)}
+  .unknown-thumb img{width:100%;height:100%;object-fit:cover}
+  .unknown-thumb .tag{position:absolute;bottom:0;left:0;right:0;background:rgba(0,0,0,.6);font-size:.58rem;font-family:var(--font-mono);color:var(--warn);padding:2px 4px;text-align:center}
+  .scroll-box{max-height:280px;overflow-y:auto}
+  .scroll-box::-webkit-scrollbar{width:4px}
+  .scroll-box::-webkit-scrollbar-thumb{background:var(--border);border-radius:2px}
+  .empty{text-align:center;padding:28px;color:var(--muted);font-size:.82rem}
+
+  /* Motor Control */
+  .motor-panel{background:var(--card);border:1px solid var(--border);border-radius:16px;padding:16px;margin-bottom:16px}
+  .motor-head{display:flex;align-items:center;gap:10px;margin-bottom:14px;font-family:var(--font-mono);font-size:.72rem;letter-spacing:.06em;color:var(--muted);text-transform:uppercase}
+  .motor-head .dot{width:6px;height:6px;border-radius:50%;background:var(--accent);box-shadow:0 0 8px var(--accent);flex-shrink:0}
+  .motor-status-row{display:flex;align-items:center;gap:10px;margin-bottom:14px;padding:9px 14px;background:var(--surface);border-radius:10px;border:1px solid var(--border)}
+  .motor-dir-label{font-family:var(--font-mono);font-size:.8rem;flex:1}
+  .motor-dir-val{font-family:var(--font-mono);font-size:.85rem;font-weight:700;color:var(--accent);letter-spacing:.05em}
+  .motor-dir-val.stop{color:var(--muted)}
+  .motor-dir-val.turn{color:var(--warn)}
+  .motor-grid{display:grid;grid-template-columns:repeat(3,1fr);grid-template-rows:repeat(3,44px);gap:6px;max-width:200px;margin:0 auto}
+  .motor-btn{display:grid;place-items:center;border-radius:10px;border:1px solid var(--border);background:var(--surface);color:var(--text);font-size:1.2rem;cursor:pointer;transition:background .15s,border-color .15s,transform .1s;user-select:none}
+  .motor-btn:active,.motor-btn.active{background:color-mix(in srgb,var(--accent) 15%,transparent);border-color:var(--accent);transform:scale(.95)}
+  .motor-btn:hover{border-color:color-mix(in srgb,var(--accent) 50%,transparent)}
+  .motor-btn.danger:hover{border-color:var(--danger)}
+  .motor-btn.danger:active{background:color-mix(in srgb,var(--danger) 15%,transparent);border-color:var(--danger)}
+  .motor-empty{background:transparent;border:none;pointer-events:none}
+  .motor-mode-row{display:flex;gap:6px;margin-top:12px}
+  .mode-badge{flex:1;text-align:center;padding:5px 8px;border-radius:8px;font-family:var(--font-mono);font-size:.68rem;border:1px solid var(--border);color:var(--muted);cursor:pointer;transition:all .15s}
+  .mode-badge.active{background:color-mix(in srgb,var(--accent2) 15%,transparent);border-color:var(--accent2);color:var(--accent2)}
+
+  /* Stream URL bar */
+  .stream-url{display:flex;align-items:center;gap:8px;padding:10px 14px;background:var(--surface);border-radius:10px;margin-top:12px;border:1px solid var(--border)}
+  .stream-url span{font-family:var(--font-mono);font-size:.75rem;color:var(--accent);flex:1;word-break:break-all}
+  .copy-btn{flex-shrink:0;padding:4px 10px;border-radius:6px;border:1px solid var(--border);background:transparent;color:var(--muted);font-size:.72rem;cursor:pointer}
+  .copy-btn:hover{border-color:var(--accent);color:var(--accent)}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <div class="logo">
+    <svg viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2.2">
+      <path d="M9 3H5a2 2 0 0 0-2 2v4m6-6h10a2 2 0 0 1 2 2v4M9 3v18m0 0h10a2 2 0 0 0 2-2V9M9 21H5a2 2 0 0 1-2-2V9m0 0h18"/>
+    </svg>
+  </div>
+  <h1>FACE RECOGNITION &nbsp;/&nbsp; CONTROL PANEL</h1>
+  <div id="conn-dot"></div>
+  <div class="badge" id="pi-status">CONNECTING…</div>
+</header>
+
+<div class="page">
+  <!-- LEFT: live feed -->
+  <section>
+    <div class="feed-wrap">
+      <img id="live-feed" src="" alt="Live feed loading…" />
+      <div class="feed-overlay">
+        <span class="feed-badge live" id="live-badge">● LIVE</span>
+        <span class="feed-badge faces" id="face-count-badge"></span>
+      </div>
+      <!-- Live recognition overlay -->
+      <div id="recog-overlay" class="hidden">
+        <div id="recog-stale"></div>
+        <div id="recog-cards"></div>
+      </div>
+    </div>
+    <div class="stream-url">
+      <span id="stream-url-text"></span>
+      <button class="copy-btn" onclick="copyStreamUrl()">Copy</button>
+    </div>
+
+    <!-- Events below feed on desktop -->
+    <div style="margin-top:16px">
+      <div class="card">
+        <div class="card-head"><span class="dot"></span>Live Event Log</div>
+        <div class="card-body">
+          <div class="scroll-box" id="events-list"><div class="empty">Loading…</div></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- RIGHT: register + stats + people + unknowns -->
+  <aside>
+    <div class="stats">
+      <div class="stat-box"><div class="stat-val" id="stat-known">–</div><div class="stat-lbl">Known Faces</div></div>
+      <div class="stat-box"><div class="stat-val" id="stat-events">–</div><div class="stat-lbl">Events Today</div></div>
+      <div class="stat-box"><div class="stat-val" id="stat-unknown">–</div><div class="stat-lbl">Unknowns</div></div>
+    </div>
+
+    <!-- Motor Control Panel -->
+    <div class="motor-panel">
+      <div class="motor-head"><span class="dot"></span>Motor Control &nbsp;/ &nbsp;Car Follow</div>
+      <div class="motor-status-row">
+        <span class="motor-dir-label">Direction</span>
+        <span class="motor-dir-val stop" id="motor-dir-val">STOP</span>
+      </div>
+      <div class="motor-grid">
+        <!-- Row 1 -->
+        <div class="motor-empty"></div>
+        <button class="motor-btn" id="mbtn-FORWARD"  title="Forward"  onclick="sendMotor('FORWARD')">▲</button>
+        <div class="motor-empty"></div>
+        <!-- Row 2 -->
+        <button class="motor-btn" id="mbtn-LEFT"     title="Turn Left"  onclick="sendMotor('LEFT')">◀</button>
+        <button class="motor-btn danger"              title="Stop"       onclick="sendMotor('STOP')">⬛</button>
+        <button class="motor-btn" id="mbtn-RIGHT"    title="Turn Right" onclick="sendMotor('RIGHT')">▶</button>
+        <!-- Row 3 -->
+        <div class="motor-empty"></div>
+        <button class="motor-btn" id="mbtn-BACKWARD" title="Backward"   onclick="sendMotor('BACKWARD')">▼</button>
+        <div class="motor-empty"></div>
+      </div>
+      <div class="motor-mode-row">
+        <div class="mode-badge active" id="mode-auto" onclick="setMode('auto')">🤖 Auto-Follow</div>
+        <div class="mode-badge"        id="mode-manual" onclick="setMode('manual')">🕹️ Manual</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><span class="dot"></span>Register New Face</div>
+      <div class="card-body">
+        <div class="field">
+          <label>Person's Name</label>
+          <input type="text" id="face-name" placeholder="e.g. Kshitish" />
+        </div>
+        <div class="field">
+          <label>Photo (clear, single face)</label>
+          <div class="drop-zone" id="drop-zone">
+            <input type="file" id="face-image" accept="image/*" />
+            <div id="drop-content"><div class="drop-icon">📷</div><div class="drop-text">Click or drag a photo</div></div>
+          </div>
+        </div>
+        <button class="btn btn-primary" id="register-btn" onclick="registerFace()">＋ Register Face</button>
+        <div class="msg" id="reg-msg"></div>
+      </div>
+    </div>
+
+    <div class="tabs">
+      <button class="tab active" onclick="switchTab('people')">👤 People</button>
+      <button class="tab" onclick="switchTab('unknowns')">⚠️ Unknowns</button>
+    </div>
+
+    <div class="tab-panel active" id="tab-people">
+      <div class="card">
+        <div class="card-head"><span class="dot"></span>Registered People</div>
+        <div class="card-body">
+          <div class="scroll-box" id="people-list"><div class="empty">Loading…</div></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="tab-panel" id="tab-unknowns">
+      <div class="card">
+        <div class="card-head"><span class="dot"></span>Unknown Snapshots</div>
+        <div class="card-body">
+          <div class="unknown-grid" id="unknown-grid"><div class="empty" style="grid-column:1/-1">Loading…</div></div>
+        </div>
+      </div>
+    </div>
+  </aside>
+</div>
+</main>
+
+<script>
+const API        = window.location.origin;
+const STREAM_URL = `${window.location.hostname}:5001/stream`;
+const FEED_SRC   = `http://${window.location.hostname}:5001/stream`;
+
+// ── Set stream URL label ──────────────────────────────────────────────────────
+document.getElementById('stream-url-text').textContent = `http://${STREAM_URL}`;
+
+function copyStreamUrl() {
+  navigator.clipboard.writeText(`http://${STREAM_URL}`);
+  const btn = document.querySelector('.copy-btn');
+  btn.textContent = 'Copied!';
+  setTimeout(() => btn.textContent = 'Copy', 2000);
+}
+
+// ── Live feed ─────────────────────────────────────────────────────────────────
+const feedImg        = document.getElementById('live-feed');
+const liveBadge      = document.getElementById('live-badge');
+const faceCountBadge = document.getElementById('face-count-badge');
+let streamOnline     = false;
+let feedConnected    = false;
+let probeTimer       = null;
+
+// Probe the /snapshot endpoint to check if the Pi stream is up,
+// because MJPEG streams never fire onload reliably in all browsers.
+const SNAPSHOT_URL = `http://${window.location.hostname}:5001/snapshot`;
+
+async function probeStream() {
+  try {
+    const r = await fetch(SNAPSHOT_URL + '?t=' + Date.now(), { cache: 'no-store' });
+    if (r.ok) {
+      if (!feedConnected) {
+        feedConnected = true;
+        // (re)attach the MJPEG src now that we know the server is up
+        feedImg.src = FEED_SRC + '?t=' + Date.now();
+      }
+      setLive(true);
+    } else {
+      throw new Error('not ok');
+    }
+  } catch {
+    feedConnected = false;
+    feedImg.src   = '';          // clear broken stream
+    setLive(false);
+  }
+}
+
+function setLive(online) {
+  streamOnline = online;
+  if (online) {
+    liveBadge.textContent = '● LIVE';
+    liveBadge.style.color = 'var(--accent)';
+  } else {
+    liveBadge.textContent = '○ OFFLINE';
+    liveBadge.style.color = 'var(--danger)';
+  }
+}
+
+// Also listen for the img error event (e.g. mid-stream disconnect)
+feedImg.onerror = () => {
+  feedConnected = false;
+  setLive(false);
+};
+
+// Probe immediately, then every 4 s
+probeStream();
+probeTimer = setInterval(probeStream, 4000);
+
+// ── Tab switching ─────────────────────────────────────────────────────────────
+function switchTab(name) {
+  document.querySelectorAll('.tab').forEach((t,i) =>
+    t.classList.toggle('active', ['people','unknowns'][i] === name));
+  document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
+  document.getElementById('tab-' + name).classList.add('active');
+}
+
+// ── Image preview ─────────────────────────────────────────────────────────────
+document.getElementById('face-image').addEventListener('change', function() {
+  const file = this.files[0]; if (!file) return;
+  const url = URL.createObjectURL(file);
+  document.getElementById('drop-content').innerHTML =
+    `<img src="${url}" class="preview-img"/><div class="drop-text">${file.name}</div>`;
+});
+const dz = document.getElementById('drop-zone');
+dz.addEventListener('dragover',  e => { e.preventDefault(); dz.classList.add('drag-over'); });
+dz.addEventListener('dragleave', () => dz.classList.remove('drag-over'));
+dz.addEventListener('drop', e => {
+  e.preventDefault(); dz.classList.remove('drag-over');
+  const fi = document.getElementById('face-image');
+  fi.files = e.dataTransfer.files;
+  fi.dispatchEvent(new Event('change'));
+});
+
+// ── Register face ─────────────────────────────────────────────────────────────
+async function registerFace() {
+  const btn  = document.getElementById('register-btn');
+  const name = document.getElementById('face-name').value.trim();
+  const file = document.getElementById('face-image').files[0];
+  const msg  = document.getElementById('reg-msg');
+  msg.className = 'msg';
+  if (!name) { showMsg(msg,'error','Please enter a name.'); return; }
+  if (!file) { showMsg(msg,'error','Please select a photo.'); return; }
+  btn.disabled = true; btn.textContent = 'Processing…';
+  const fd = new FormData(); fd.append('name', name); fd.append('image', file);
+  try {
+    const r = await fetch(`${API}/api/register_face`, { method:'POST', body:fd });
+    const d = await r.json();
+    if (r.ok) {
+      showMsg(msg,'success',`✓ ${d.name} registered!`);
+      document.getElementById('face-name').value = '';
+      document.getElementById('face-image').value = '';
+      document.getElementById('drop-content').innerHTML =
+        '<div class="drop-icon">📷</div><div class="drop-text">Click or drag a photo</div>';
+      loadPeople();
+    } else { showMsg(msg,'error', d.error || 'Registration failed'); }
+  } catch(e) { showMsg(msg,'error','Cannot reach backend'); }
+  btn.disabled = false; btn.textContent = '＋ Register Face';
+}
+
+function showMsg(el, type, text) {
+  el.className = `msg ${type} show`; el.textContent = text;
+  setTimeout(() => el.classList.remove('show'), 5000);
+}
+
+// ── People ────────────────────────────────────────────────────────────────────
+async function loadPeople() {
+  try {
+    const r = await fetch(`${API}/api/known_faces`);
+    const d = await r.json();
+    const el = document.getElementById('people-list');
+    document.getElementById('stat-known').textContent = d.total ?? 0;
+    if (!d.people || !d.people.length) { el.innerHTML = '<div class="empty">No faces registered yet</div>'; return; }
+    el.innerHTML = d.people.map(p => `
+      <div class="person-row">
+        <div class="avatar">${p.name.charAt(0).toUpperCase()}</div>
+        <div class="person-name">${esc(p.name)}</div>
+        <div class="person-samples">${p.samples} sample${p.samples!==1?'s':''}</div>
+        <button class="btn btn-danger" onclick="deletePerson('${esc(p.name)}')">✕</button>
+      </div>`).join('');
+  } catch(e) {}
+}
+
+async function deletePerson(name) {
+  if (!confirm(`Remove "${name}"?`)) return;
+  try { await fetch(`${API}/api/known_faces/${encodeURIComponent(name)}`, {method:'DELETE'}); loadPeople(); }
+  catch(e) {}
+}
+
+// ── Recognition overlay ───────────────────────────────────────────────────────
+const recogOverlay = document.getElementById('recog-overlay');
+const recogCards   = document.getElementById('recog-cards');
+const recogStale   = document.getElementById('recog-stale');
+let   lastRecogTs  = 0;
+const RECOG_TTL    = 6000; // hide overlay after 6 s of no new event
+
+function confidenceColor(conf) {
+  if (conf >= 0.85) return 'var(--accent)';
+  if (conf >= 0.65) return 'var(--warn)';
+  return 'var(--danger)';
+}
+
+function renderRecogOverlay(faces) {
+  // faces: [{name, confidence, timestamp}]  (most recent per name)
+  if (!faces.length) {
+    recogOverlay.classList.add('hidden');
+    return;
+  }
+  const now   = Date.now();
+  const fresh = faces.filter(f => now - new Date(f.timestamp) < RECOG_TTL);
+  if (!fresh.length) {
+    recogOverlay.classList.add('hidden');
+    return;
+  }
+  recogOverlay.classList.remove('hidden');
+
+  // stale hint if oldest is >3 s ago
+  const oldest = Math.max(...fresh.map(f => new Date(f.timestamp)));
+  const age    = Math.round((now - oldest) / 1000);
+  recogStale.textContent = age >= 2 ? `last seen ${age}s ago` : '';
+
+  recogCards.innerHTML = fresh.map(f => {
+    const isUnknown = f.name === 'Unknown';
+    const pct       = Math.round((f.confidence || 0) * 100);
+    const color     = isUnknown ? 'var(--danger)' : confidenceColor(f.confidence);
+    const initial   = isUnknown ? '?' : f.name.charAt(0).toUpperCase();
+    return `
+      <div class="recog-card">
+        <div class="recog-avatar${isUnknown?' unknown':''}">${initial}</div>
+        <div class="recog-info">
+          <div class="recog-name${isUnknown?' unknown':''}">${esc(f.name)}</div>
+          <div class="recog-bar-wrap">
+            <div class="recog-bar" style="width:${pct}%;background:${color}"></div>
+          </div>
+        </div>
+        <div class="recog-pct${isUnknown?' unknown':''}">${pct}%</div>
+      </div>`;
+  }).join('');
+}
+
+// ── Events ────────────────────────────────────────────────────────────────────
+const EV_ICONS = { face_recognised:'✅', unknown_face_detected:'⚠️', face_registered:'➕', face_deleted:'🗑️', unknown_face_uploaded:'📸', face_added_to_pi:'🔄' };
+
+// Deduplicate: keep most-recent event per name
+function latestPerName(events) {
+  const map = {};
+  for (const e of events) {
+    if (!map[e.name] || new Date(e.timestamp) > new Date(map[e.name].timestamp)) {
+      map[e.name] = e;
+    }
+  }
+  return Object.values(map);
+}
+
+async function loadEvents() {
+  try {
+    const r = await fetch(`${API}/api/events?limit=50`);
+    const d = await r.json();
+    const el = document.getElementById('events-list');
+    const today = new Date().toDateString();
+    const todayCount = (d.events||[]).filter(e => new Date(e.timestamp).toDateString()===today).length;
+    document.getElementById('stat-events').textContent = todayCount;
+
+    // ── Drive the recognition overlay ──────────────────────────────────────────
+    const recognised = (d.events||[]).filter(e => e.event === 'face_recognised');
+    const unknowns   = (d.events||[]).filter(e => e.event === 'unknown_face_detected');
+    // Combine knowns + unknowns, tag unknowns with name='Unknown'
+    const allFaces = [
+      ...latestPerName(recognised),
+      ...unknowns.slice(0,1).map(u => ({...u, name:'Unknown', confidence: 0}))
+    ];
+    renderRecogOverlay(allFaces);
+
+    // Legacy badge (hidden but kept for compat)
+    const recentMatch = recognised.find(e => (Date.now()-new Date(e.timestamp))<5000);
+    if (recentMatch) {
+      faceCountBadge.textContent = `${recentMatch.name} ${Math.round(recentMatch.confidence*100)}%`;
+      faceCountBadge.style.display = 'block';
+    } else {
+      faceCountBadge.style.display = 'none';
+    }
+
+    if (!d.events||!d.events.length) { el.innerHTML='<div class="empty">No events yet</div>'; return; }
+    el.innerHTML = d.events.map(e => {
+      const icon = EV_ICONS[e.event]||'📌';
+      const detail = e.name
+        ? `<strong>${esc(e.name)}</strong>${e.confidence?` — ${(e.confidence*100).toFixed(0)}% match`:''}`
+        : e.filename ? esc(e.filename) : esc(e.event);
+      return `<div class="event-item">
+        <div class="event-icon">${icon}</div>
+        <div class="event-body">
+          <div class="event-type">${esc(e.event)}</div>
+          <div class="event-detail">${detail}</div>
+          <div class="event-time">${new Date(e.timestamp).toLocaleTimeString()}</div>
+        </div></div>`;
+    }).join('');
+  } catch(e) {}
+}
+
+// ── Unknowns ──────────────────────────────────────────────────────────────────
+async function loadUnknowns() {
+  try {
+    const r = await fetch(`${API}/api/unknown_faces`);
+    const d = await r.json();
+    const el = document.getElementById('unknown-grid');
+    document.getElementById('stat-unknown').textContent = (d.files||[]).length;
+    if (!d.files||!d.files.length) { el.innerHTML='<div class="empty" style="grid-column:1/-1">No unknowns yet</div>'; return; }
+    el.innerHTML = d.files.map(f => `
+      <div class="unknown-thumb">
+        <img src="${API}/unknown_faces/${f}" loading="lazy"/>
+        <div class="tag">UNKNOWN</div>
+      </div>`).join('');
+  } catch(e) {}
+}
+
+// ── Health check ──────────────────────────────────────────────────────────────
+async function checkHealth() {
+  const dot = document.getElementById('conn-dot');
+  const status = document.getElementById('pi-status');
+  try {
+    const r = await fetch(`${API}/api/events?limit=1`);
+    if (r.ok) { dot.className='online'; status.textContent='BACKEND ONLINE'; }
+    else throw new Error();
+  } catch { dot.className='offline'; status.textContent='BACKEND OFFLINE'; }
+}
+
+function esc(s) {
+  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+
+function refreshAll() { checkHealth(); loadPeople(); loadEvents(); loadUnknowns(); }
+refreshAll();
+setInterval(refreshAll, 3000);
+// Poll events more frequently to keep the recognition overlay snappy
+setInterval(loadEvents, 1500);
+</script>
+</body>
+</html>
